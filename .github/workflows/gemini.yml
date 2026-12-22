@@ -2,11 +2,10 @@ name: "🔎 Dazbo's Gemini Code Review"
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - master
-      - main
-    # uncomment below to only do it once when the pull request is opened
-    # types: [opened]
+    # Change types to [opened, ready_for_review] to only review once per PR
     # Optional: restrict trigger paths (supports inclusions & exclusions)
     # paths:
     #   - 'src/**'
@@ -17,9 +16,13 @@ on:
 
 jobs:
   review:
-    # Run on PR opened, OR on issue comment starting with /gemini-review or /review by repo owners/members
+    # Run on non-draft PRs without <!-- skip-review -->, OR on issue comment starting with /gemini-review or /review by repo owners/members
     if: |
-      github.event_name == 'pull_request' ||
+      (
+        github.event_name == 'pull_request' &&
+        !github.event.pull_request.draft &&
+        !contains(github.event.pull_request.body || '', '<!-- skip-review -->')
+      ) ||
       (
         github.event_name == 'issue_comment' &&
         github.event.issue.pull_request &&
@@ -40,7 +43,20 @@ jobs:
           # and pulls the PR head branch for comment-based triggers
           ref: ${{ github.event.pull_request.head.sha || format('refs/pull/{0}/head', github.event.issue.number) }}
 
+      - name: Check for skip flag
+        id: check_skip
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          COMMIT_MSG=$(git log -1 --pretty=%B)
+          if printf '%s\n%s\n' "$PR_TITLE" "$COMMIT_MSG" | grep -qiF '[skip review]'; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Skipping Gemini review ([skip review] found in commit message or PR title)"
+          fi
+
       - name: Run Gemini Review Action
+        if: steps.check_skip.outputs.skip != 'true'
         uses: derailed-dash/gemini-review-action@v1
         with:
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
